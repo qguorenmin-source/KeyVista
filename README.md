@@ -4,6 +4,10 @@ KeyVista 是一款适用于 Blender 5.2 及以上版本的可视化快捷键管�
 
 你可以直接改键、解绑或调整冲突优先级，也可以先回到 3D 视图试用，满意后再保存。首次启用不会自动接管任何按键。
 
+![KeyVista 主界面，选中 S 键后显示单击、双击、长按对应的功能和插件来源](docs/keyvista.png)
+
+*图中以 S 键为例，单击缩放，双击打开 Pie Menu Editor 选择菜单，长按使用 NURBS Proto 按点缩放。*
+
 ## 安装与打开
 
 1. [下载 KeyVista 1.5.0 安装包](https://github.com/qguorenmin-source/KeyVista/raw/refs/heads/main/packages/keyvista-1.5.0.zip)，无需解压。
