@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+id = "keyvista"
+version = "1.5.0"
+name = "KeyVista"
+tagline = "View shortcuts and assign tap, hold and double-tap gestures"
+maintainer = "KeyVista"
+type = "add-on"
+tags = ["User Interface", "3D View"]
+blender_version_min = "5.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+[permissions]
+files = "Save local backups of changed shortcuts for selective recovery"
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc", "*.zip", "/tests/"]
