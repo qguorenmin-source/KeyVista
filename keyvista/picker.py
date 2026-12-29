@@ -4,7 +4,7 @@ import bpy
 from . import bindings as B
 from .gestures import NAMES
 
-FILTERS=LocalizedMap({'all':'All states','busy':'Bound','empty':'Free','conflict':'Conflict','multi':'Gestures','own':'Managed','changed':'Modified','hold':'Has hold','double':'Has double'})
+FILTERS=LocalizedMap({'all':'All states','busy':'Bound','empty':'Free','conflict':'Conflict','multi':'Gestures','own':'Managed','inactive':'Missing actions','changed':'Modified','hold':'Has hold','double':'Has double'})
 def native_choices(context,session):
     result=[]
     seen=set()
@@ -15,7 +15,7 @@ def native_choices(context,session):
             result.append((caption,detail,act))
     p=B.find_pme(context)
     for pm in getattr(p,'pie_menus',()):
-        if pm.enabled and pm.mode in {'PMENU','RMENU','DIALOG','MENU','SCRIPT','PANEL','MACRO'}:
+        if pm.enabled and not B.pme_mouse(pm) and pm.mode in {'PMENU','RMENU','DIALOG','MENU','SCRIPT','PANEL','MACRO'}:
             add('PME   ·   '+pm.name,tr('Open the menu directly without its original timer'),B.pme_action(pm))
     # Preserve the operator's typed properties for menu entries and keymap presets.
     for key,rows in session.db.items():
@@ -63,7 +63,7 @@ def choices(kind,context,s):
         out=[]
         for key,rows in s.db.items():
             for r in rows:
-                lab=f'{r.name}   ·   {B.title(key,r.mask)}  /  {r.desc}   ·   {r.source}   {r.op}'
+                lab=f'{r.name}   ·   {B.title(r.mouse_mod)+"+" if r.mouse_mod else ""}{B.title(key,r.mask)}  /  {r.desc}   ·   {r.source}   {r.op}'
                 out.append((lab+(tr('  [disabled]') if not r.enabled else ''),r.scope,(key,r.mask,True)))
         for plan in s.plans.values():
             if plan['mode']!=s.mode: continue

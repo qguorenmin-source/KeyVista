@@ -136,13 +136,20 @@ def priority(c):
         c.text(detail,X+11,y+31,215,12,p.MUTED)
         params='  '.join(str(k)+'='+str(val) for k,val in a['props'].items() if k not in {'pie_menu_name','invoke_mode'})
         text=a['op']+('  ·  '+params if params else '')
-        cond=B.CONDITION_HINTS.get(a['op'])
-        c.text(cond or params or a['op'],X+11,y+47,215,11,p.GOLD if cond else p.SUB)
+        state=v.status
+        cond=(state.reason or state.condition) if state else B.CONDITION_HINTS.get(a['op'])
+        if state and not state.usable: cond=state.label+' · '+state.reason
+        elif active and chord.old and not s.paused and not s.bad.get(chord.code):
+            cond=(tr('Conditional · ')+cond) if cond else tr('Active')
+        elif cond: cond=tr('Conditional · ')+cond
+        c.text(cond or params or a['op'],X+11,y+47,215,11,p.DANGER if state and state.missing else (p.GOLD if cond else p.SUB))
         c.hit(X,y,225,59,('noop',),B.display_name(a)+'  ·  '+text)
-        if not q.moving:
+        if not q.moving and not (state and state.missing):
             c.button(X+233,y+32,95,23,tr('Rebind'),('priority_move',idx),'dark',tr('Pick a new key or gesture'),12)
         label=tr('Chosen') if mark and q.chosen else (tr('Preferred') if mark else tr('Prefer'))
-        if chord.blocked:
+        if state and state.missing:
+            c.text(tr('Missing'),X+234,y+17,91,13,p.DANGER,'C')
+        elif chord.blocked:
             c.button(X+233,y+4,95,25,tr('Limits'),('limits',),'danger',tr('Why this combination cannot be overridden'),12)
         else:
             c.button(X+233,y+(16 if q.moving else 4),95,25,label,('prefer',idx),
@@ -188,7 +195,7 @@ def capture(c):
         slots=(None,*SLOTS) if row and not row.protected else SLOTS
         w=(338+6)/len(slots)
         for i,k in enumerate(slots):
-            c.button(X+i*w,296,w-6,36,NAMES[k] if k else tr('Keep'),('trigger',k),'primary' if s.to_slot==k else 'normal',
+            c.button(X+i*w,296,w-6,36,NAMES[k] if k else (tr('Full') if row.shared_menu else tr('Keep')),('trigger',k),'primary' if s.to_slot==k else 'normal',
                      tr('Move the binding with its original event') if not k else tr('Set for the current mode')+NAMES[k],13)
     else:
         c.text(tr('Keep this event and change the key only'),X,314,338,14,p.MUTED)
@@ -199,7 +206,7 @@ def capture(c):
         c.button(X,459,338,42,tr('Keep ')+B.title(s.key,s.mask)+tr('  ·  Use ')+NAMES[s.to_slot],('same_key',),'primary',tr('Change only this gesture in the current mode'))
         c.text(tr('Preview a mode override before applying'),X,524,338,12,p.MUTED)
     else:
-        msg=tr('Keep moves both tap and hold') if len(acts)>1 else tr('Move the source binding with its original event')
+        msg=tr('All scopes · ')+row.all_scopes if row and row.shared_menu else (tr('Keep moves both tap and hold') if len(acts)>1 else tr('Move the source binding with its original event'))
         c.text(msg,X,478,337,13,p.MUTED)
         c.text(tr('Lock Shift, Ctrl or Alt first if needed'),X,507,337,13,p.MUTED)
     c.button(X,549,338,39,tr('Cancel rebind'),('cancel_confirm',))
@@ -217,7 +224,7 @@ def conflict(c):
     for i,t in enumerate(target[s.scroll:s.scroll+3]):
         y=230+i*53
         kind=C.classify(r,t)
-        st={tr('Direct conflict'):'conflict',tr('Other gesture'):'native'}.get(kind,'multi')
+        st={tr('Direct conflict'):'conflict',tr('Combine gestures'):'multi'}.get(kind,'multi')
         c.rect(X,y,338,48,p.SHADES[st],7)
         c.text(t.name,X+10,y+15,226,14)
         c.text(t.source+'  ·  '+t.scope+'  ·  '+t.desc,X+10,y+34,315,12,p.MUTED)
@@ -231,8 +238,8 @@ def conflict(c):
         c.button(X,426,338,37,tr('Use free combo   ')+B.title(key,s.alt_mask),('alternative',),'primary',tr('Checks this scope only. Confirmation follows.'))
     if len(target)==1 and C.can_swap(s,r,target[0]):
         c.button(X,473,163,39,tr('Swap'),('swap',),'normal',tr('Two unique bindings in the same mode with the same event only'))
-    elif target and not s.shared_move and not s.clash_plan and all(C.classify(r,t)==tr('Other gesture') for t in target):
-        c.button(X,473,163,39,tr('Keep both gestures'),('different',),'normal')
+    elif target and not s.shared_move and not s.clash_plan and all(C.classify(r,t)==tr('Combine gestures') for t in target):
+        c.button(X,473,163,39,tr('Combine'),('different',),'violet',tr('Detect tap and double together. Trial and confirmation use the same settings.'))
     else:
         c.text(tr('Cannot swap directly'),X,493,162,13,p.SUB,'C')
     c.button(X+173,473,165,39,tr('Pick again'),('retarget',),'normal')

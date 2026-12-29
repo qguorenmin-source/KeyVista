@@ -132,6 +132,29 @@ def pme_menu(p,name):
         return p.pie_menus.get(name)
     return None
 
+def pme_maps(pm):
+    if pm is None: return ()
+    split=getattr(pm,'split_keymap',None)
+    names=split() if callable(split) else getattr(pm,'km_name','').split(';')
+    return tuple(dict.fromkeys(n.strip() for n in names if n.strip()))
+
+def map_title(km):
+    return SHARED_LABELS.get(km,next((v for k,v in MODES.values() if k==km),km))
+
+def pme_mouse(pm):
+    k=getattr(pm,'key_mod','NONE')
+    return k if k in (*PRIMARY,*SIDE) else ''
+
+def mouse_down(pm,key):
+    # PME registers mouse chords as plain keys. Use its own live modifier
+    # state, or conservatively yield the event on unsupported PME versions.
+    package=type(pm).__module__.rpartition('.')[0]
+    helper=sys.modules.get(package+'.keymap_helper')
+    check=getattr(helper,'is_key_pressed',None)
+    if not callable(check): return True
+    try: return bool(check(key))
+    except (AttributeError,ReferenceError,RuntimeError): return True
+
 def addon_names(context):
     names={}
     for item in context.preferences.addons:
@@ -247,13 +270,24 @@ class Binding:
     modified: bool=False
     prop_sig: str=''
     custom: bool=False
+    maps: tuple=()
+    mouse_mod: str=''
+    pm_condition: bool=False
+
+    @property
+    def shared_menu(self):
+        return bool(self.pm and len(self.maps)>1)
+
+    @property
+    def all_scopes(self):
+        return tr(', ').join(map_title(n) for n in self.maps) if self.maps else self.scope
 
     def matches(self,mask):
         return (mask & ~self.wild)==(self.mask & ~self.wild)
     @property
     def protected(self):
         # Editing a generic 3D View binding would affect other modes as well.
-        return self.key in PROTECTED or (self.key in SIDE and self.source==NATIVE and self.km in SHARED)
+        return bool(self.mouse_mod) or self.key in PROTECTED or (self.key in SIDE and self.source==NATIVE and self.km in SHARED)
     @property
     def scope(self):
         return SHARED_LABELS.get(self.km, next((v for k,v in MODES.values() if k==self.km),self.km))
@@ -287,7 +321,7 @@ def signature(item):
     try: return json.dumps(plain(item.properties),sort_keys=True,ensure_ascii=False) if item.properties else ''
     except (AttributeError,RuntimeError,TypeError,ValueError): return str(item.idname)
 
-def scan(context,mode):
+def scan(context,mode,only_key=None):
     """Freeze display data only. Re-resolve the actual RNA item on every edit."""
     priority=relevant(context,mode)
     kc=context.window_manager.keyconfigs.user
@@ -300,6 +334,7 @@ def scan(context,mode):
     db={}
     for km in maps:
         for i in km.keymap_items:
+            if only_key and pointer_key(i.type,invert)!=only_key: continue
             mouse=i.type in SIDE or i.type in PROTECTED
             if (not (i.map_type=='KEYBOARD' or mouse) or i.type=='NONE' or i.value=='NOTHING'
                 or i.key_modifier!='NONE' or i.idname==ROUTE or getattr(i,'hyper',0)==1):
@@ -326,10 +361,15 @@ def scan(context,mode):
                 item.pm=props.get('pie_menu_name','')
                 pm=pme_menu(pme,item.pm)
                 if pm:
+                    item.maps=pme_maps(pm)
+                    item.mouse_mod=pme_mouse(pm)
+                    item.pm_condition=getattr(pm,'poll_cmd','return True').strip()!='return True'
                     item.event=pm.open_mode
                     item.ms=int(getattr(pme,'hold_time',200)) if pm.open_mode=='HOLD' else 0
                     item.enabled=item.enabled and pm.enabled
-                    if item.event in EV_SLOTS:
+                    if item.mouse_mod:
+                        item.conditional=True
+                    elif item.event in EV_SLOTS:
                         item.actions[EV_SLOTS[item.event]]=pme_action(pm)
                     item.wrapper=pm.open_mode in {'HOLD','TWEAK','CHORDS'}
             elif op==NURBS:
@@ -348,9 +388,13 @@ def scan(context,mode):
             item.desc=(tr('Tap / Hold') if op==NURBS and item.wrapper else EVENT_NAMES.get(item.event,item.event))
             if item.ms: item.desc+=f' {item.ms} ms'
             if item.wild: item.desc+=tr(' · Wildcard')
-            if item.conditional: item.desc+=tr(' · Conditional')
+            if item.mouse_mod: item.desc=title(item.mouse_mod)+' + '+title(item.key,item.mask)
+            elif item.conditional or item.pm_condition: item.desc+=tr(' · Conditional')
             db.setdefault(pointer_key(i.type,invert),[]).append(item)
     return db
+
+def mouse_chords(rows):
+    return sorted({r.pm for r in rows if r.enabled and r.mouse_mod})
 
 def summarize(rows):
     chosen={}

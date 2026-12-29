@@ -5,11 +5,12 @@ import time
 import traceback
 import bpy
 from bpy.props import StringProperty
-from . import bindings as B
+from . import bindings as B, availability as V
 from .gestures import Gesture, TAP, HOLD, DOUBLE, CANCEL, SLOTS, SIDE, PROTECTED
 
 _added=[]
 _live={}
+_links={}
 _timers={}
 _last_error=''
 _generation=0
@@ -21,6 +22,7 @@ def preview(context,plan,area):
     global _preview
     if _preview: raise ValueError(tr('Another draft is in use'))
     code=validate(plan)
+    if code in _links: raise ValueError(tr('Key muted. Release the target override first.'))
     if B.prefs(context).paused: raise ValueError(tr('Resume overrides to try the draft'))
     if context.mode!=plan['mode']:
         raise ValueError(tr('Switch to ')+B.MODES[plan['mode']][1]+tr(' to try this draft'))
@@ -99,6 +101,44 @@ def _uninstall():
         except (ReferenceError,RuntimeError,ValueError): pass
     _added.clear()
     _live.clear()
+    _links.clear()
+
+def linked(plans):
+    """An opt-in move masks only a matching source while the target is live."""
+    out={}
+    for target,plan in plans.items():
+        src=plan.get('mute_source')
+        if not src: continue
+        code=B.uid(plan['mode'],src['key'],src['mask'])
+        if (code in plans or code in out or not eligible(src['key']) or src['mask'] not in range(16)
+            or src['km']!=B.MODES[plan['mode']][0]):
+            raise ValueError(tr('The source is linked to another override. Release it first.'))
+        out[code]=(target,src)
+    return out
+
+def link_matches(context,plan,src,rows=None):
+    if rows is None:
+        db=B.scan(context,plan['mode'],src['key'])
+        rows=[r for r in db.get(src['key'],()) if r.matches(src['mask'])]
+    rows=[r for r in rows if r.enabled]
+    if len(rows)!=1: return False
+    r=rows[0]
+    return bool(not (r.wild or r.mouse_mod or r.conditional or r.shared_menu)
+                and (r.km,r.op,r.prop_sig,r.event)==(src['km'],src['op'],src['sig'],src['event'])
+                and any(a['op']==src['op'] and a['props']==src['props'] for a in plan['actions'].values()))
+
+def _mute(context,event,code):
+    target,src=_links[code]
+    p=_live.get(target)
+    if (not p or context.mode!=p['mode'] or not context.area or context.area.type!='VIEW_3D'
+        or not context.region or context.region.type!='WINDOW' or event.type!=src['key']
+        or B.mods(event)!=src['mask'] or event.value not in {'PRESS','DOUBLE_CLICK'}): return False
+    try:
+        if (priority(context,p) or not link_matches(context,p,src) or defer_to_context(context,p)
+            or V.mouse_held(context,p)): return False
+        return any(a['op']==src['op'] and a['props']==src['props'] and V.check(context,a).usable
+                   for a in p['actions'].values())
+    except (KeyError,AttributeError,RuntimeError,ValueError,ReferenceError): return False
 
 def _install(context, plans):
     _uninstall()
@@ -114,6 +154,12 @@ def _install(context, plans):
         _added.append((km,i))
         i.properties.code=code
         _live[code]=plan
+    for code,(target,src) in linked(plans).items():
+        km=kc.keymaps.new(name=src['km'],space_type='EMPTY')
+        i=km.keymap_items.new(B.ROUTE,src['key'],'PRESS',**B.mod_args(src['mask']))
+        _added.append((km,i))
+        i.properties.code=code
+        _links[code]=(target,src)
     configs.update()
 
 def priority(context,plan):
@@ -243,6 +289,7 @@ class KEYVISTA_OT_route(bpy.types.Operator):
                 if immediate and 'PASS_THROUGH' in result: return {'PASS_THROUGH'}
             except Exception as exc:
                 self.report({'WARNING'}, 'KeyVista · '+str(exc)[:180])
+                if immediate: return {'PASS_THROUGH'}
         return {'FINISHED','PASS_THROUGH'} if forward else {'FINISHED'}
 
     def invoke(self,context,event):
@@ -251,39 +298,27 @@ class KEYVISTA_OT_route(bpy.types.Operator):
                               and context.area.as_pointer()==_preview['area'] and context.window
                               and context.window.as_pointer()==_preview['window'])
         if self._is_preview: p=_preview['plan']
+        elif self.code in _links:
+            return {'FINISHED'} if _mute(context,event,self.code) else {'PASS_THROUGH'}
         if (not p or context.mode!=p['mode'] or context.area is None
             or context.area.type!='VIEW_3D' or context.region is None or context.region.type!='WINDOW'
             or event.type!=p['key'] or event.value not in {'PRESS','DOUBLE_CLICK'}
             or B.mods(event)!=p['mask']):
             return {'PASS_THROUGH'}
-        if defer_to_context(context,p): return {'PASS_THROUGH'}
+        if defer_to_context(context,p) or V.mouse_held(context,p):
+            return {'PASS_THROUGH'}
+        # Only active gestures participate in timing. Never persist a fallback.
+        self._source_plan=p
+        states=V.inspect(context,p)
+        p=V.effective(context,p,states)
+        if not p: return {'PASS_THROUGH'}
         if event.is_repeat: return {'CANCELLED'}
-        # Do not swallow a key if a target extension/menu was removed.
-        for a in p['actions'].values():
-            if a['op']==B.PME:
-                pm=B.pme_menu(B.find_pme(context),a['props'].get('pie_menu_name',''))
-                if not pm or not pm.enabled: return {'PASS_THROUGH'}
-            elif a['source']!=B.NATIVE:
-                try: B.operator_path(a['op']).get_rna_type()
-                except (RuntimeError,KeyError,AttributeError): return {'PASS_THROUGH'}
         self._plan=p
         self._gen=_generation
         self._area=context.area.as_pointer()
         actions=p['actions']
         if HOLD not in actions and DOUBLE not in actions:
             return self._fire(TAP,immediate=True)
-        # A delayed release cannot hand a consumed PRESS back to Blender.
-        # Check context-bound taps before starting a hold/double timer.
-        tap=actions.get(TAP)
-        if tap:
-            try:
-                if not B.operator_path(tap['op']).poll(): return {'PASS_THROUGH'}
-                if tap['op']=='nemo_kit.flow':
-                    region=getattr(context.space_data,'region_3d',None)
-                    if not context.scene.get('ak_compo') or getattr(region,'view_perspective','')!='CAMERA':
-                        return {'PASS_THROUGH'}
-            except (AttributeError,KeyError,RuntimeError,ReferenceError):
-                return {'PASS_THROUGH'}
         self._state=Gesture(p['key'],time.monotonic(),
                             p['hold_ms'] if HOLD in actions else 0,
                             p['double_ms'] if DOUBLE in actions else 0)
@@ -300,7 +335,7 @@ class KEYVISTA_OT_route(bpy.types.Operator):
     def modal(self,context,event):
         try:
             if (self._gen!=_generation or context.mode!=self._plan['mode'] or
-                (self._is_preview and (not _preview or _preview['plan'] is not self._plan)) or
+                (self._is_preview and (not _preview or _preview['plan'] is not self._source_plan)) or
                 not context.area or context.area.as_pointer()!=self._area):
                 self._stop()
                 return {'CANCELLED','PASS_THROUGH'}

@@ -41,7 +41,7 @@ class KEYVISTA_PT_panel(bpy.types.Panel):
     bl_category='KeyVista'
 
     def draw(self,context):
-        from . import router
+        from . import router, availability as V
         layout=self.layout
         layout.use_property_decorate=False
         col=layout.column(align=True)
@@ -65,8 +65,9 @@ class KEYVISTA_PT_panel(bpy.types.Panel):
                 mode=plan.get('mode')
                 if mode not in B.MODES: continue
                 row=box.row(align=True)
-                warn=not p.paused and router.priority(context,plan)
-                row.label(text=B.MODES[mode][1]+'   '+B.title(plan['key'],plan['mask']),
+                missing=any(V.check(context,a,poll=False).missing for a in plan['actions'].values())
+                warn=missing or (not p.paused and router.priority(context,plan))
+                row.label(text=B.MODES[mode][1]+'   '+B.title(plan['key'],plan['mask'])+(tr(' · Missing actions') if missing else ''),
                           icon='ERROR' if warn else 'DOT')
                 op=row.operator('keyvista.open',text='',icon='GREASEPENCIL')
                 op.focus=code

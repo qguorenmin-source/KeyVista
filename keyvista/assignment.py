@@ -2,7 +2,7 @@
 from .i18n import tr
 from copy import deepcopy
 from dataclasses import dataclass
-from . import bindings as B, history as H, router
+from . import bindings as B, history as H, router, availability as V
 from .gestures import TAP,HOLD,DOUBLE,SLOTS,NAMES,PROTECTED
 
 def same(a,b):
@@ -10,6 +10,7 @@ def same(a,b):
 
 def limitation(r):
     """Explain a row without making it a prerequisite for inspecting its key."""
+    if r.mouse_mod: return r.desc+tr(' · Handled by PME'),False
     if r.wild: return tr('Wildcard modifier'),True
     if r.km.startswith('3D View Tool:'): return tr('Active tool only'),True
     if r.event in {'CLICK_DRAG','CHORDS','TWEAK','RELEASE','ANY'}:
@@ -41,6 +42,12 @@ def guard(key,rows,plan=None):
             raise ValueError(who+' · '+reason+tr('. Check Sources first.'))
         if r and r.op in B.CONTEXT_ONLY: passthrough.add(r.op)
     if plan is not None:
+        mouse=B.mouse_chords(rows)
+        if mouse: plan['mouse_chords']=mouse
+        else: plan.pop('mouse_chords',None)
+        link=plan.get('mute_source')
+        if link and not any(a['op']==link['op'] and a['props']==link['props'] for a in plan['actions'].values()):
+            plan.pop('mute_source')
         if passthrough: plan['context_only']=sorted(passthrough)
         else: plan.pop('context_only',None)
 
@@ -49,6 +56,7 @@ class Candidate:
     index:int
     action:dict
     row:object=None
+    status:object=None
     @property
     def source(self):
         if self.row and self.row.op==B.NURBS and self.action['source']==B.NATIVE:
@@ -136,12 +144,18 @@ class Decision:
         self.slot=next((k for k in SLOTS if k in s.conflicts),TAP)
         self.chord=self.source
         self.moving=False
-        self.extra=[]
+        self.copy_only=False
+        self.link=None
         self.keys=[s.key]
         self.replacements=[]
         self.source_hint=''
         self.chosen=False
         self.show_limits=False
+
+    def inspect(self,context):
+        for slot,options in self.chord.options.items():
+            for item in options:
+                item.status=V.check(context,item.action,poll=context.mode==self.mode)
 
     def visible(self):
         return self.chord.limits if self.show_limits else self.chord.options[self.slot]
@@ -152,6 +166,7 @@ class Decision:
                 if slot in chord.pending: return chord,slot
 
     def chords(self):
+        if self.copy_only: return [self.target]
         return [self.source] if self.source is self.target else [self.source,self.target]
 
     def focus_next(self):
@@ -174,23 +189,21 @@ class Decision:
         to=self.target
         self.description=origin.title+' '+NAMES[src]+'  →  '+to.title+' '+NAMES[dest]
         self.action=action
-        # Never overwrite a different winner when moving a lower-priority candidate.
-        if to is not origin or dest!=src:
-            origin.remove(src,action)
         self.source_hint=tr('Current mode only · Sources kept')
-        if to is not origin and not origin.actions and not origin.pending:
-            if origin.old:
-                self.source_hint=tr('Release source override and restore the underlying key')
-            elif (row and not row.protected and row.km==B.MODES[s.mode][0]
-                  and (not row.pm or getattr(B.pme_menu(B.find_pme(context),row.pm),'km_name','')==row.km)
-                  and not row.wild and len(row.actions)==1 and
-                  sum(1 for r in origin.rows if r.enabled)==1):
-                # A bare source has no remaining gestures to route. Deactivate just
-                # that explicit row (or unbind the menu) in the same history entry.
-                self.extra=[H.edit(context,row,'remove')]
-                self.source_hint=(tr('Unbind source PME menu') if row.pm else tr('Disable source binding'))+tr(' · Undo together')
-            else:
-                self.source_hint=tr('Copy only · Keep shared or multiple sources')
+        if to is not origin and row:
+            # A raw binding is never rewritten as a side effect of a gesture edit.
+            self.copy_only=True
+            self.source_hint=tr('Keep source ')+origin.title+tr(' · Override target only')
+            if (not origin.old and not row.protected and not row.conditional and not row.shared_menu
+                and row.km==B.MODES[s.mode][0] and row.op==action['op'] and not row.wild
+                and len(row.actions)==1 and sum(r.enabled for r in origin.rows)==1
+                and not to.plan.get('mute_source') and origin.code not in router.linked(s.plans)):
+                self.link=dict(key=s.key,mask=s.mask,km=row.km,op=row.op,sig=row.prop_sig,
+                               event=row.event,props=deepcopy(action['props']))
+        elif to is not origin or dest!=src:
+            origin.remove(src,action)
+            if to is not origin:
+                self.source_hint=tr('Update override, keep underlying keys')
         prior=to.actions.get(dest)
         if prior and not same(prior,action): self.replacements=[prior['name']]
         if dest in to.pending:
@@ -205,16 +218,22 @@ class Decision:
 
     def edits(self,context):
         if self.unresolved(): raise ValueError(tr('Pick a winner for each conflicting gesture'))
-        edits=list(self.extra)
+        edits=[]
         for chord in self.chords():
             guard(chord.plan['key'],chord.rows,chord.plan)
             edits.extend(chord.changes(context))
+        proposed=router.records(context)
+        for e in edits:
+            if e['after'] is None: proposed.pop(e['code'],None)
+            else: proposed[e['code']]=e['after']
+        router.linked(proposed)
         if not edits: raise ValueError(tr('Already preferred'))
         return edits
 
     def review(self,s,context):
         s.check_live(context,self.keys)
         if self.focus_next():
+            self.inspect(context)
             s.page='priority'
             s.scroll=0
             s.note=tr('Choose the ')+self.chord.title+tr(' · ')+NAMES[self.slot]+tr(' action')
@@ -225,7 +244,10 @@ class Decision:
         scope=B.MODES[self.mode][1]
         state=tr('Paused · Resume to activate') if s.paused else to.time_hint()
         if self.moving:
-            lines=[self.action['name']+'  ·  '+self.description,
+            if self.link:
+                self.source_hint=(tr('Mute ')+self.source.title+tr(' · Restored on pause or release')
+                                  if to.plan.get('mute_source') else tr('Keep source ')+self.source.title+tr(' · Override target only'))
+            lines=[self.description+'  ·  '+self.action['name'],
                    scope+'  /  '+self.source_hint,
                    (tr('Replaces ')+NAMES[s.to_slot]+' · '+' / '.join(self.replacements)) if self.replacements else tr('Keep other gestures and source entries'),
                    state+tr('  ·  Undo in History')]
@@ -237,8 +259,8 @@ class Decision:
                 if a: lines.append(NAMES[slot]+'    '+B.display_name(a)+'  ·  '+a['source'])
             if to.plan.get('context_only'):
                 lines.append(tr('Special contexts keep their native behavior.'))
-            elif any(a['op'] in B.CONDITION_HINTS for a in to.actions.values()):
-                lines.append(tr('Falls back to original bindings if the tap is unavailable.'))
+            elif any(a['op'] in B.CONDITION_HINTS or a['op']==B.PME for a in to.actions.values()):
+                lines.append(tr('Unavailable taps fall back. Other gestures stay assigned.'))
             else: lines.append(tr('Only this combination changes. Release to restore.'))
             title=tr('Set priority?')
         s.confirm=(title,lines,('assign_commit',))
@@ -261,10 +283,16 @@ def commands(s,context,tag,arg):
     if tag=='priority':
         s.check_live(context,[s.key])
         s.quick=Decision(s,context)
+        s.quick.inspect(context)
         if arg: s.quick.slot=arg[0]
         s.page='priority'
         s.scroll=0
         s.sticky,s.physical=s.mask,0
+    elif tag=='link_source':
+        q=s.quick
+        if not q or not q.link or not s.confirm or s.confirm[2]!=('assign_commit',): return True
+        if q.target.plan.pop('mute_source',None) is None: q.target.plan['mute_source']=q.link
+        q.review(s,context)
     elif tag=='limits':
         s.quick.show_limits=not s.quick.show_limits
         s.scroll=0
@@ -276,6 +304,8 @@ def commands(s,context,tag,arg):
     elif tag=='prefer':
         q=s.quick
         guard(q.chord.plan['key'],q.chord.rows)
+        v=q.chord.options[q.slot][arg[0]]
+        if v.status and v.status.missing: raise ValueError(v.status.reason+tr('. Choose another action.'))
         q.chord.choose(q.slot,arg[0])
         q.chosen=True
         q.review(s,context)

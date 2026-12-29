@@ -10,7 +10,7 @@ KeyVista 是一款适用于 Blender 5.2 及以上版本的可视化快捷键管�
 
 ## 安装与打开
 
-1. [下载 KeyVista 1.5.0 安装包](https://github.com/qguorenmin-source/KeyVista/raw/refs/heads/main/packages/keyvista-1.5.0.zip)，无需解压。
+1. [下载 KeyVista 1.5.1 安装包](https://github.com/qguorenmin-source/KeyVista/raw/refs/heads/main/packages/keyvista-1.5.1.zip)，无需解压。
 2. 打开 Blender 的「编辑 → 偏好设置 → 插件」，在右上角菜单选择「从磁盘安装」，选中下载的 ZIP 并启用。
 3. 在 3D 视图按 **N** 打开侧栏，选择 **KeyVista → 打开键位图谱**。
 
@@ -36,6 +36,12 @@ KeyVista 是一款适用于 Blender 5.2 及以上版本的可视化快捷键管�
 ### 设置鼠标侧键
 
 切换到「鼠标」页，按一下实体侧键，查看 Blender 收到的编号。M4–M7 支持组合键、单击、双击和长按。左、中、右键及滚轮只供查看。
+
+### 改键与解绑
+
+在「原有绑定」里点「改键」，可以换键或改用双击、长按。跨键接管时默认保留原键。如果选择临时停用原键，暂停或解除目标键的接管后，原键会恢复。
+
+同一个 Pie Menu Editor 菜单绑定了多个模式时，点「解绑当前范围」可以保留其他模式的快捷键。要移除所有模式的快捷键，点「全部解绑」，核对影响范围后确认。菜单内容会保留。
 
 ### 恢复原来的设置
 

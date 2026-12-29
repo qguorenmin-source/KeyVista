@@ -77,11 +77,32 @@ def _native_ref(context,item,expected):
         if len(rows)==1: return km,rows[0]
     raise ValueError(tr('Binding changed or duplicated. Cannot identify it safely.'))
 
+def shared_lines(row,title):
+    lines=[]
+    for name in map(B.map_title,row.maps):
+        if not lines or len(lines[-1])+len(name)>26: lines.append(name)
+        else: lines[-1]+=tr(', ')+name
+    if len(lines)>3 or any(len(n)>28 for n in lines):
+        raise ValueError(tr('Too many scopes. Review in PME or override this mode only.'))
+    return [title,tr('Affects ')+str(len(row.maps))+tr(' scopes')]+lines
+
+def check_shared_target(context,row,key,mask):
+    if not row.shared_menu: return
+    plans=router.records(context)
+    maps={v[0]:k for k,v in B.MODES.items()}
+    for name in row.maps:
+        mode=maps.get(name)
+        if not mode:
+            raise ValueError(B.map_title(name)+tr(' cannot be moved across scopes. Override this mode.'))
+        if B.uid(mode,key,mask) in plans or any(
+            r.enabled and r.matches(mask) for r in B.scan(context,mode,key).get(key,())):
+            raise ValueError(B.map_title(name)+tr(' already uses ')+B.title(key,mask)+tr('. PME unchanged'))
+
 def _pm_ref(context,item,expected):
     pm=B.pme_menu(B.find_pme(context),item['menu'])
     if (not pm or pm.any or pm.key_mod!='NONE' or not pm.enabled or
-        [pm.km_name,pm.mode,pm.open_mode]!=item['sig'] or
-        dict(key=pm.key,mask=B.mods(pm))!=expected):
+        [pm.km_name,pm.mode,pm.open_mode]!=[expected.get('maps',item['sig'][0]),*item['sig'][1:]] or
+        (pm.key,B.mods(pm))!=(expected['key'],expected['mask'])):
         raise ValueError(tr('PME menu changed. Refresh and try again.'))
     return pm
 
@@ -106,7 +127,19 @@ def edit(context,r,how,key=None,mask=0):
         if not pm or pm.open_mode!=r.event: raise ValueError(tr(STALE))
         a.update(menu=r.pm,sig=[pm.km_name,pm.mode,pm.open_mode],before=dict(key=r.key,mask=r.mask))
         _pm_ref(context,a,a['before'])
-        if how not in ('move','remove'): raise ValueError(tr('Restore this menu in PME'))
+        if how not in ('move','remove','remove_all'): raise ValueError(tr('Restore this menu in PME'))
+        if r.maps and B.pme_maps(pm)!=r.maps: raise ValueError(tr(STALE))
+        if r.shared_menu:
+            if r.km not in r.maps: raise ValueError(tr(STALE))
+            a['shared']=True
+            if how=='move': check_shared_target(context,r,key,mask)
+            if how=='remove':
+                if any(n not in context.window_manager.keyconfigs.user.keymaps for n in r.maps):
+                    raise ValueError(tr('Some scopes are not loaded. Cannot split this menu.'))
+                a['before']['maps']=pm.km_name
+                a['after']=dict(a['before'],maps='; '.join(n for n in r.maps if n!=r.km))
+                return a
+        elif how=='remove_all': raise ValueError(tr(STALE))
         a['after']=dict(key=key if how=='move' else 'NONE',mask=mask if how=='move' else r.mask)
     else:
         a.update(id=i.id,sig=_fingerprint(i),before=_native(i))
@@ -140,7 +173,7 @@ def identity(a):
 
 def _scope(a):
     if a['kind']=='route': return a['code'].split(':')[0]
-    if a['kind']=='paused': return '*'
+    if a['kind']=='paused' or a.get('shared'): return '*'
     km=a['map'][0]
     return next((m for m,(k,_) in B.MODES.items() if k==km),'*')
 
@@ -184,7 +217,10 @@ def _check(context,a,plans,paused):
             if v['key'] in PROTECTED or not 0<=v['mask']<=15: raise ValueError(tr('Protected mouse action or combination'))
             if v['key']=='NONE' and t=='pme': continue
             if v['key']!=b['key'] and not router.eligible(v['key']): raise ValueError(tr('Reserved key cannot be changed'))
-        if t=='pme': _pm_ref(context,a,b)
+        if t=='pme':
+            pm=_pm_ref(context,a,b)
+            if len(B.pme_maps(pm))>1 and not a.get('shared'):
+                raise ValueError(tr('Legacy record lacks scope checks. PME menu kept.'))
         else:
             if (a['map'][0] in B.SHARED and a['source']==B.NATIVE
                 and (b['key'] in SIDE or c['key'] in SIDE)):
@@ -198,6 +234,10 @@ def _check(context,a,plans,paused):
 def _set_pm(pm,value):
     # Remove the entry before assigning modifiers so PME never registers a
     # transient intermediate chord.
+    if 'maps' in value and pm.km_name!=value['maps']:
+        pm.km_name=value['maps']
+        if pm.km_name!=value['maps']: raise ValueError(tr('PME scopes changed. Edit canceled.'))
+    if pm.key==value['key'] and B.mods(pm)==value['mask']: return
     if pm.key!='NONE': pm.key='NONE'
     for k,v in B.mod_args(value['mask']).items(): setattr(pm,k,v)
     if value['key']!='NONE': pm.key=value['key']
@@ -254,7 +294,7 @@ def _apply(context,items):
             p.paused=paused
             p.routes=encode(original)
         for a,pm in menus:
-            if dict(key=pm.key,mask=B.mods(pm))!=a['before']: _set_pm(pm,a['before'])
+            _set_pm(pm,a['before'])
         if changed is None:
             changed=[(a,*_native_ref(context,a,a['after'])) for a,_,_ in natives]
         for a,km,i in reversed(changed): _write_native(context,a,km,i,a['before'])
@@ -289,6 +329,7 @@ def desc(a):
         if a['kind']=='paused': return tr('Paused') if v else tr('Enabled')
         if a['kind']=='route':
             return ' / '.join(NAMES[k]+' '+B.display_name(v['actions'][k]) for k in B.SLOTS if k in v['actions']) if v else tr('Original binding')
+        if 'maps' in v: return tr(', ').join(B.map_title(n.strip()) for n in v['maps'].split(';'))
         if v['key']=='NONE': return tr('Unbound')
         return B.title(v['key'],v['mask'])+(tr(' (disabled)') if not v.get('active',True) else '')
     return label(a['before'])+' → '+label(a['after'])

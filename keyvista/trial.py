@@ -11,7 +11,8 @@ def possible(s):
         action=s.confirm[2]
         if action[0]=='change' and action[2]=='move':
             row=s.rows[action[1]]
-            return bool(row.actions and row.enabled and not row.wild and not row.conditional)
+            return bool(row.actions and row.enabled and not row.wild and not row.conditional
+                        and not row.shared_menu and row.event=='PRESS' and not row.wrapper)
         return action[0] in {'assign_commit','commit'}
     return s.page!='priority'
 

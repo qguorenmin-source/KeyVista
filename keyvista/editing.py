@@ -20,6 +20,7 @@ class Editing:
         self.check_live(context,[self.key])
         if index>=0:
             r=self.rows[index]
+            if r.mouse_mod: raise ValueError(tr('PME handles this mouse combo'))
             if (r.protected and r.key in B.PROTECTED) or not r.enabled or r.wild:
                 raise ValueError(tr('Protected or disabled entry'))
             acts=r.actions
@@ -28,7 +29,7 @@ class Editing:
             acts=self.plan['actions']
         self.move_index=index
         self.from_slot=source or next((k for k in SLOTS if k in acts),None)
-        self.to_slot=self.from_slot if index<0 or self.rows[index].protected or (source and len(acts)>1) else None
+        self.to_slot=self.from_slot if index<0 or self.rows[index].protected or self.rows[index].shared_menu or (source and len(acts)>1) else None
         self.quick=None
         self.sticky,self.physical=self.mask,0
         self.start_capture()
@@ -65,6 +66,8 @@ class Editing:
         self.alt_mask=C.recommend(self,key,mask)
         self.clash_plan=self.plans.get(B.uid(self.mode,key,mask))
         self.shared_move=r.km in B.SHARED and bool(other)
+        if r.shared_menu:
+            H.check_shared_target(context,r,key,mask)
         if target or self.clash_plan or self.shared_move:
             self.page='conflict'
             self.scroll=0
@@ -78,7 +81,9 @@ class Editing:
                tr('Scope · ')+r.scope+'  /  '+r.source+'  /  '+r.desc,
                tr('Checked · ')+(tr('Other gestures kept') if target else tr('Target free')),
                tr('Other scopes have {} entries that will stay unchanged.').format(len(other))]
-        self.confirm=(tr('Move just this binding?'),lines,('change',self.move_index,'move',key,mask))
+        if r.shared_menu:
+            self.confirm=(tr('Change all scopes for this PME menu?'),H.shared_lines(r,lines[0]),('change',self.move_index,'move',key,mask))
+        else: self.confirm=(tr('Move just this binding?'),lines,('change',self.move_index,'move',key,mask))
 
     def conflict_cmd(self,context,tag):
         key,mask,target,other=self.proposal
@@ -106,9 +111,10 @@ class Editing:
             self.refresh(context)
             self.note=tr('Swapped · Undo in History')
         elif tag=='different':
-            if not target or any(C.classify(r,t)!=tr('Other gesture') for t in target) or self.clash_plan or self.shared_move:
+            if not target or any(C.classify(r,t)!=tr('Combine gestures') for t in target) or self.clash_plan or self.shared_move:
                 raise ValueError(tr('Target has competing bindings. Pick another key.'))
-            self.confirm_move()
+            self.to_slot=self.from_slot
+            self.propose_move(context,key,mask)
         elif tag=='use_plan':
             if not r.actions: raise ValueError(tr('Pick a callable action from the list.'))
             self.key=key

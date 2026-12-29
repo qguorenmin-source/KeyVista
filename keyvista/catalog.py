@@ -21,6 +21,7 @@ class Info:
     modified:bool
     risk:bool
     active:bool
+    missing:bool=False
 
 def modified_keys(session):
     changed={}
@@ -53,7 +54,12 @@ def index(session):
             acts,owners,conflicts=B.summarize(raw)
             sources={r.source for r in raw}
             risk=bool(raw and any(r.conditional or r.wild or not r.actions for r in raw))
+            missing=False
             if plan:
+                health=session.health.get(uid,{})
+                inactive=any(not v.usable for v in health.values())
+                missing=any(v.missing for v in health.values())
+                risk=risk or inactive
                 acts=plan['actions']
                 sources.update(a['source'] for a in acts.values())
                 st='conflict' if session.bad.get(uid) and not session.paused else 'own'
@@ -77,6 +83,14 @@ def index(session):
                 if key in SIDE and first!=TAP: label=NAMES[first]+'  '+label
             elif raw: label=raw[0].name; hint=label+' · '+raw[0].source
             else: hint=tr('Disabled') if rows else tr('Moved'); label=''
+            if uid in session.links:
+                target=session.links[uid]
+                hint=tr('Muted · Moved to ')+B.title(target['key'],target['mask'])
+                label=tr('Muted')
+                st='own'
+            if plan and inactive:
+                hint=' / '.join(NAMES[k]+' · '+v.label for k,v in health.items() if not v.usable)+'  ·  '+hint
+                if not session.paused: st='conflict'
             tokens=[B.title(key,mask),key,hint,*sources,'PME' if any(r.pm for r in raw) else '',
                     tr('conflict') if st=='conflict' else '', tr('Managed') if plan else '',
                     tr('edited modified') if changed else '', tr('potential conditional') if risk else '']
@@ -87,7 +101,7 @@ def index(session):
                     tokens.append(B.LABELS.data[act['op']])
                 if act['op']==B.PME: tokens.append('PME')
             group[mask]=Info(mask,st,acts,conflicts,sources,label,hint,' '.join(tokens).casefold(),
-                             bool(plan),changed,risk,bool(raw or plan))
+                             bool(plan),changed,risk,bool(raw or plan),missing)
     return result
 
 def extra_maps(context,mode):
@@ -110,14 +124,16 @@ def elsewhere(s,key,mask):
 def accept(s,info):
     if s.source and s.source not in info.sources: return False
     if s.status=='changed' and not info.modified: return False
+    if s.status=='own' and not info.managed: return False
+    if s.status=='inactive' and not info.missing: return False
     if s.status in (DOUBLE,HOLD) and s.status not in info.actions: return False
     if s.status=='busy' and not info.active: return False
-    if s.status not in ('all','changed','busy',HOLD,DOUBLE) and s.status!=info.state: return False
+    if s.status not in ('all','changed','busy','inactive','own',HOLD,DOUBLE) and s.status!=info.state: return False
     return all(word in info.search for word in s.query.casefold().split())
 
 def match(s):
     exact=s.preview_mask
-    all_masks=not exact and (s.query or s.source or s.status in ('changed','own','conflict',DOUBLE,HOLD))
+    all_masks=not exact and (s.query or s.source or s.status in ('changed','own','inactive','conflict',DOUBLE,HOLD))
     hits={}
     for k,group in s.index.items():
         keys=group if all_masks else [exact]
@@ -128,12 +144,12 @@ def match(s):
     return hits
 
 def classify(src,dst):
-    if dst.wild or dst.conditional or not src.actions or not dst.actions:
+    if dst.wild or src.conditional or dst.conditional or not src.actions or not dst.actions:
         return tr('Conditional')
     if set(src.actions)&set(dst.actions): return tr('Direct conflict')
-    if src.wrapper or dst.wrapper or (src.event!=dst.event and
-            set(src.actions)|set(dst.actions)!={TAP,DOUBLE}): return tr('May intercept')
-    return tr('Other gesture')
+    if not (src.wrapper or dst.wrapper) and set(src.actions)|set(dst.actions)=={TAP,DOUBLE}:
+        return tr('Combine gestures')
+    return tr('May intercept')
 
 def can_swap(s,src,dst):
     # Only a one-to-one exchange may change both entries. No wildcard/multi-tool fallthrough.

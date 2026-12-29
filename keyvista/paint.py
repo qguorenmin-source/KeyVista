@@ -32,6 +32,7 @@ SHADES={'empty':rgb('202531'),'native':rgb('273348'),'addon':rgb('213C3C'),
 class Canvas:
     def __init__(self,context,s):
         self.region=context.region
+        self.mode=context.mode
         # Blender draws the overlapping N panel, toolbar and headers after POST_PIXEL.
         # Work in the actual unobstructed rectangle, including right-aligned toolbars.
         reg=self.region
@@ -344,7 +345,15 @@ def detail(c):
             c.text(r.name,x+11,y+19,224,15,FG if r.enabled else SUB)
             c.hit(x,y,338,39,('noop',),r.op+'   ·   '+r.scope+'   ·   '+r.source+'   ·   '+r.name)
             c.text(r.desc if r.enabled else tr('Disabled'),x+218,y+19,108,12,BRAND if r.enabled else SUB,'R')
-            c.text(r.source+'   ·   '+r.scope,x+11,y+43,318,12,MUTED)
+            c.text(r.source+'   ·   '+r.all_scopes,x+11,y+43,318,12,MUTED)
+            if r.mouse_mod:
+                c.text(r.desc+tr('  ·  PME mouse combo, read only'),x+11,y+73,315,13,GOLD)
+                continue
+            if r.shared_menu and r.enabled and not protected:
+                c.button(x+9,y+60,79,28,tr('Rebind'),('move',idx),'dark',size=13)
+                c.button(x+96,y+60,123,28,tr('Unbind here'),('remove',idx),'dark',tr('Remove only the ')+r.scope+tr(' menu shortcut'),12)
+                c.button(x+227,y+60,101,28,tr('Unbind all'),('remove_all',idx),'danger',tr('All scopes · ')+r.all_scopes,12)
+                continue
             if r.protected:
                 c.text(r.op if protected else tr('Shared native binding'),x+11,y+73,315 if protected else 180,13,BLUE)
                 if not protected and r.enabled and r.actions and not r.wild:
@@ -366,7 +375,9 @@ def detail(c):
     if editing: c.badge(1116,109,115,tr('Editing'),GOLD,SHADES['multi'])
     elif s.conflicts:
         c.button(1112,102,121,34,tr('Set priority') if own else tr('Conflicts  ›'),('priority',),'violet' if own else 'danger',tr('Choose a preferred action for each gesture'),13)
+    elif own and s.warn: c.badge(1116,109,115,tr('Check keys'),GOLD,SHADES['multi'])
     elif own: c.badge(1116,109,115,tr('Paused now') if s.paused else tr('Managed'),OWN,SHADES['own'])
+    elif s.code in s.links: c.badge(1116,109,115,tr('Muted'),GOLD,SHADES['multi'])
     else: c.badge(1116,109,115,tr('Original'),BLUE,SHADES['native'])
     c.text(s.message,x,158,335,13,DANGER if s.warn else MUTED)
     current=s.draft or s.plan
@@ -375,7 +386,9 @@ def detail(c):
         y=180+100*j
         a=acts.get(slot)
         danger=slot in s.conflicts and not current
-        base=SHADES['conflict'] if danger else LIGHT
+        status=s.health.get(s.code,{}).get(slot) if not editing and own else None
+        invalid=status and not status.usable
+        base=SHADES['conflict'] if danger or (invalid and status.missing) else LIGHT
         c.rect(x,y,338,91,base,9)
         c.text(NAMES[slot],x+14,y+18,53,13,DANGER if danger else MUTED)
         if danger and slot==TAP:
@@ -404,8 +417,25 @@ def detail(c):
             second=a['source']
             if not current and slot in s.owners and s.owners[slot].op==B.NURBS and slot==TAP:
                 second+=tr('  ·  Via NURBS Proto')
-            c.text(second,x+14,y+71,227,12,BLUE if a['source']==B.NATIVE else BRAND)
-            c.hit(x,y+33,241,57,('noop',),B.display_name(a)+'   ·   '+a['source']+'   ·   '+a['op'])
+            color=BLUE if a['source']==B.NATIVE else BRAND
+            tooltip=B.display_name(a)+'   ·   '+a['source']+'   ·   '+a['op']
+            if status:
+                if invalid:
+                    second=status.label+' · '+status.reason
+                    color=DANGER if status.missing else GOLD
+                elif s.paused or not s.effective.get(s.code):
+                    second=(tr('Paused now') if s.paused else tr('Fallback'))+' · '+second
+                    color=GOLD
+                elif status.condition:
+                    second=tr('Conditional · ')+status.condition
+                    color=GOLD
+                elif s.mode==c.mode: second=tr('Active · ')+second
+                tooltip+='   ·   '+second
+            elif not editing and s.code in s.links:
+                second=tr('Source · Muted')
+                color=GOLD
+            c.text(second,x+14,y+71,227,12,color)
+            c.hit(x,y+33,241,57,('noop',),tooltip)
         else:
             c.text(tr('Unassigned'),x+14,y+55,148,15,SUB)
         if editing:
@@ -427,7 +457,11 @@ def detail(c):
         else:
             c.button(x+249,y+35,77,34,tr('Edit') if a else tr('+ Add'),('edit_slot',slot),'dark',tr('Apply to activate this custom action'),13)
     if editing:
-        c.text(tr('Only this mode and combo. Sources stay intact.'),x,503,339,13,MUTED)
+        if TAP in acts and (HOLD in acts or DOUBLE in acts):
+            c.text(tr('If tap is inactive'),x,503,122,13,MUTED)
+            c.button(x+122,485,216,36,tr('Use original key') if s.draft.get('fallback_native') else tr('Keep double / hold'),
+                     ('fallback',),'violet',tr('Use a verified underlying tap when possible. Unsafe cases pass through to Blender.'),13)
+        else: c.text(tr('Only this mode and combo. Sources stay intact.'),x,503,339,13,MUTED)
         c.button(x,536,110,44,tr('Cancel'),('discard',))
         c.button(x+119,536,219,44,tr('Apply changes') if own else tr('Apply'),('apply',),'primary')
     else:
@@ -446,12 +480,19 @@ def dialog(c):
     c.flush()
     c.hits.clear()
     c.rect(0,0,W,H,rgb('090D17',.72),16)
-    x,y=353,195
-    c.rect(x-1,y-1,556,264,EDGE,14)
-    c.rect(x,y,554,262,PANEL,14)
+    link=bool(action and action[0]=='assign_commit' and s.quick and s.quick.link)
+    extra=max(0,len(lines)-4)*27+(44 if link else 0)
+    x,y=353,195-extra/2
+    c.rect(x-1,y-1,556,264+extra,EDGE,14)
+    c.rect(x,y,554,262+extra,PANEL,14)
     c.text(heading,x+28,y+39,496,21)
     for i,line in enumerate(lines):
         c.text(line,x+28,y+85+i*27,501,14,FG if i==0 else MUTED)
+    y+=extra
+    if link:
+        enabled=bool(s.quick.target.plan.get('mute_source'))
+        c.button(x+25,y+148,504,33,(tr('Selected · Temporarily mute original key') if enabled else tr('Keep original key · Click to mute temporarily')),
+                 ('link_source',),'violet' if enabled else 'line',tr('Mute only while the new key is available and the original binding is unchanged.'),13)
     c.button(x+25,y+194,144,44,tr('Cancel'),('cancel_confirm',))
     if action and trial.possible(s):
         test_label=tr('Try target') if trial.target_only(s) else tr('Try draft')
