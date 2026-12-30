@@ -125,7 +125,8 @@ def edit(context,r,how,key=None,mask=0):
     if r.pm:
         pm=B.pme_menu(B.find_pme(context),r.pm)
         if not pm or pm.open_mode!=r.event: raise ValueError(tr(STALE))
-        a.update(menu=r.pm,sig=[pm.km_name,pm.mode,pm.open_mode],before=dict(key=r.key,mask=r.mask))
+        a.update(menu=r.pm,sig=[pm.km_name,pm.mode,pm.open_mode],
+                 before=dict(key=r.key,mask=r.mask,maps=pm.km_name))
         _pm_ref(context,a,a['before'])
         if how not in ('move','remove','remove_all'): raise ValueError(tr('Restore this menu in PME'))
         if r.maps and B.pme_maps(pm)!=r.maps: raise ValueError(tr(STALE))
@@ -136,11 +137,10 @@ def edit(context,r,how,key=None,mask=0):
             if how=='remove':
                 if any(n not in context.window_manager.keyconfigs.user.keymaps for n in r.maps):
                     raise ValueError(tr('Some scopes are not loaded. Cannot split this menu.'))
-                a['before']['maps']=pm.km_name
                 a['after']=dict(a['before'],maps='; '.join(n for n in r.maps if n!=r.km))
                 return a
         elif how=='remove_all': raise ValueError(tr(STALE))
-        a['after']=dict(key=key if how=='move' else 'NONE',mask=mask if how=='move' else r.mask)
+        a['after']=dict(a['before'],key=key if how=='move' else 'NONE',mask=mask if how=='move' else r.mask)
     else:
         a.update(id=i.id,sig=_fingerprint(i),before=_native(i))
         a['after']=dict(a['before'])
@@ -179,7 +179,8 @@ def _scope(a):
 
 def watched(items):
     for a in items:
-        m=_scope(a)
+        # One PME menu can go from several scopes to one within a single session.
+        m='*' if a['kind']=='pme' else _scope(a)
         for b in (a['before'],a['after']):
             if isinstance(b,dict) and b['key']!='NONE':
                 yield B.uid(m,b['key'],b['mask'])
@@ -251,7 +252,7 @@ def _write_native(context,a,km,i,c):
         for k,v in B.mod_args(c['mask']).items(): setattr(i,k,int(v))
     if bool(i.active)!=c['active']: i.active=c['active']
 
-def _apply(context,items):
+def _apply(context,items,*,before_write=None):
     p=B.prefs(context)
     kc=context.window_manager.keyconfigs
     original,paused=router.records(context),bool(p.paused)
@@ -263,8 +264,11 @@ def _apply(context,items):
             else: plans[a['code']]=a['after']
         elif a['kind']=='paused': flag=a['after']
     update_routes=plans!=original or flag!=paused
+    if update_routes:
+        router.linked(plans)
     natives=[(a,*_native_ref(context,a,a['before'])) for a in items if a['kind']=='native']
     menus=[(a,_pm_ref(context,a,a['before'])) for a in items if a['kind']=='pme']
+    if before_write: before_write()
     changed=[]
     updating=False
     try:
@@ -307,6 +311,12 @@ def invert(a):
 def reverse(e):
     return dict(e,items=[invert(a) for a in reversed(e['items'])],start=e['end'],end=e['start'])
 
+def _with_scopes(a):
+    # Older PME entries stored unchanged scopes only in the menu signature.
+    if a['kind']!='pme' or ('maps' in a['before'] and 'maps' in a['after']): return a
+    maps=a['sig'][0]
+    return dict(a,before={'maps':maps,**a['before']},after={'maps':maps,**a['after']})
+
 def merge(opening,entry):
     # Combine only continuous chains. A later external edit blocks session rewind.
     e=copy.deepcopy(opening or dict(items=[],start={},end={}))
@@ -316,10 +326,13 @@ def merge(opening,entry):
         e['start'].setdefault(k,val)
     e['end'].update(entry['end'])
     for delta in entry['items']:
+        delta=_with_scopes(delta)
         first=next((d for d in e['items'] if identity(d)==identity(delta)),None)
         if first:
+            if first['kind']=='pme': first.update(_with_scopes(first))
             if first['after']!=delta['before']: return {'broken':True,'items':[]}
             first['after']=delta['after']
+            if delta.get('shared'): first['shared']=True
         else: e['items'].append(dict(delta))
     e['items']=[a for a in e['items'] if a['before']!=a['after']]
     return e if e['items'] else None
@@ -329,8 +342,12 @@ def desc(a):
         if a['kind']=='paused': return tr('Paused') if v else tr('Enabled')
         if a['kind']=='route':
             return ' / '.join(NAMES[k]+' '+B.display_name(v['actions'][k]) for k in B.SLOTS if k in v['actions']) if v else tr('Original binding')
-        if 'maps' in v: return tr(', ').join(B.map_title(n.strip()) for n in v['maps'].split(';'))
         if v['key']=='NONE': return tr('Unbound')
+        if 'maps' in v and a['before'].get('maps')!=a['after'].get('maps'):
+            scopes=tr(', ').join(B.map_title(n.strip()) for n in v['maps'].split(';'))
+            if any(a['before'][k]!=a['after'][k] for k in ('key','mask')):
+                return B.title(v['key'],v['mask'])+' · '+scopes
+            return scopes
         return B.title(v['key'],v['mask'])+(tr(' (disabled)') if not v.get('active',True) else '')
     return label(a['before'])+' → '+label(a['after'])
 
@@ -344,14 +361,22 @@ def record(context,label,items,session=None,operation='',expected=None):
     ids=set(watched(items))
     start=guards(context,expected['start'] if expected else ids)
     if expected and start!=expected['start']: raise ValueError(tr(STALE))
+    # Validate old fingerprints as recorded, then start the new edit with full PME coverage.
+    if expected and not ids.issubset(start) and any(a['kind']=='pme' for a in items):
+        start=guards(context,ids)
     entry=dict(v=1,when=time.strftime('%Y-%m-%d %H:%M:%S'),label=label,
-               items=items,start=start,done=False)
-    plans=router.records(context)
-    for a in items: _check(context,a,plans,p.paused)
-    file=_slot()
-    _save(file,entry)
-    _apply(context,items)
+               items=[_with_scopes(a) for a in items],start=start,done=False)
+    # Keep the last good backup in its slot until the new transaction is complete.
+    pending=None
+    def stage():
+        nonlocal pending
+        pending=folder(True)/f'keyvista-{os.getpid()}.pending'
+        _save(pending,entry)
+    applied=False
+    dirty=context.preferences.is_dirty
     try:
+        _apply(context,entry['items'],before_write=stage)
+        applied=True
         entry['end']=guards(context,start)
         entry['done']=True
         if operation=='undo':
@@ -361,11 +386,17 @@ def record(context,label,items,session=None,operation='',expected=None):
         else:
             history['past']=(history['past']+[entry])[-LIMIT:]
             history['future']=[]
-        _save(file,entry)
+        _save(_slot(),entry)
         p.journal=encode(history)
     except Exception:
-        _apply(context,[invert(a) for a in reversed(items)])
+        if applied:
+            _apply(context,[invert(a) for a in reversed(entry['items'])])
+            context.preferences.is_dirty=dirty
         raise
+    finally:
+        if pending:
+            try: pending.unlink(missing_ok=True)
+            except OSError: pass
     if session is not None: session.opening=merge(session.opening,entry)
     context.preferences.is_dirty=True
 

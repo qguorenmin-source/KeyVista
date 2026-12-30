@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "keyvista"
-version = "1.5.1"
+version = "1.5.2"
 name = "KeyVista"
 tagline = "View shortcuts and assign tap, hold and double-tap gestures"
 maintainer = "KeyVista"

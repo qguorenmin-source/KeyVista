@@ -116,7 +116,25 @@ def linked(plans):
         out[code]=(target,src)
     return out
 
-def link_matches(context,plan,src,rows=None):
+def preview_for(context,code):
+    if (_preview and _preview['code']==code and context.area and context.window
+        and context.area.as_pointer()==_preview['area']
+        and context.window.as_pointer()==_preview['window']):
+        return _preview['plan']
+    return None
+
+def dispatch_plan(context,plan,states=None,rows=None):
+    """Resolve only the gestures that can handle this press, without editing the plan."""
+    if defer_to_context(context,plan) or V.mouse_held(context,plan): return None
+    if states is None: states=V.inspect(context,plan)
+    return V.effective(context,plan,states,rows)
+
+def link_matches(context,plan,src,rows=None,*,active=None):
+    if plan.get('mute_source')!=src: return False
+    if active is None: active=dispatch_plan(context,plan)
+    # A substitute tap is not the original gesture, even if it calls the same operator.
+    if not active or not any(active['actions'].get(k) is a and a['op']==src['op'] and a['props']==src['props']
+                             for k,a in plan['actions'].items()): return False
     if rows is None:
         db=B.scan(context,plan['mode'],src['key'])
         rows=[r for r in db.get(src['key'],()) if r.matches(src['mask'])]
@@ -124,20 +142,16 @@ def link_matches(context,plan,src,rows=None):
     if len(rows)!=1: return False
     r=rows[0]
     return bool(not (r.wild or r.mouse_mod or r.conditional or r.shared_menu)
-                and (r.km,r.op,r.prop_sig,r.event)==(src['km'],src['op'],src['sig'],src['event'])
-                and any(a['op']==src['op'] and a['props']==src['props'] for a in plan['actions'].values()))
+                and (r.km,r.op,r.prop_sig,r.event)==(src['km'],src['op'],src['sig'],src['event']))
 
 def _mute(context,event,code):
     target,src=_links[code]
-    p=_live.get(target)
+    p=preview_for(context,target) or _live.get(target)
     if (not p or context.mode!=p['mode'] or not context.area or context.area.type!='VIEW_3D'
         or not context.region or context.region.type!='WINDOW' or event.type!=src['key']
         or B.mods(event)!=src['mask'] or event.value not in {'PRESS','DOUBLE_CLICK'}): return False
     try:
-        if (priority(context,p) or not link_matches(context,p,src) or defer_to_context(context,p)
-            or V.mouse_held(context,p)): return False
-        return any(a['op']==src['op'] and a['props']==src['props'] and V.check(context,a).usable
-                   for a in p['actions'].values())
+        return not priority(context,p) and link_matches(context,p,src)
     except (KeyError,AttributeError,RuntimeError,ValueError,ReferenceError): return False
 
 def _install(context, plans):
@@ -293,24 +307,19 @@ class KEYVISTA_OT_route(bpy.types.Operator):
         return {'FINISHED','PASS_THROUGH'} if forward else {'FINISHED'}
 
     def invoke(self,context,event):
-        p=_live.get(self.code)
-        self._is_preview=bool(_preview and _preview['code']==self.code and context.area
-                              and context.area.as_pointer()==_preview['area'] and context.window
-                              and context.window.as_pointer()==_preview['window'])
-        if self._is_preview: p=_preview['plan']
-        elif self.code in _links:
+        if self.code in _links:
             return {'FINISHED'} if _mute(context,event,self.code) else {'PASS_THROUGH'}
+        draft=preview_for(context,self.code)
+        self._is_preview=draft is not None
+        p=draft or _live.get(self.code)
         if (not p or context.mode!=p['mode'] or context.area is None
             or context.area.type!='VIEW_3D' or context.region is None or context.region.type!='WINDOW'
             or event.type!=p['key'] or event.value not in {'PRESS','DOUBLE_CLICK'}
             or B.mods(event)!=p['mask']):
             return {'PASS_THROUGH'}
-        if defer_to_context(context,p) or V.mouse_held(context,p):
-            return {'PASS_THROUGH'}
         # Only active gestures participate in timing. Never persist a fallback.
         self._source_plan=p
-        states=V.inspect(context,p)
-        p=V.effective(context,p,states)
+        p=dispatch_plan(context,p)
         if not p: return {'PASS_THROUGH'}
         if event.is_repeat: return {'CANCELLED'}
         self._plan=p

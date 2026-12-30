@@ -216,16 +216,16 @@ class Session(Editing):
         self.links={}
         for code,p in self.plans.items():
             if p['mode']!=self.mode: continue
+            p=router.preview_for(context,code) or p
             state=V.inspect(context,p)
             self.health[code]=state
-            self.effective[code]=None if self.bad.get(code) else V.effective(
+            self.effective[code]=None if self.bad.get(code) else router.dispatch_plan(
                 context,p,state,self.filtered(p['key'],p['mask']))
         for origin,(target,src) in router.linked(self.plans).items():
-            plan=self.plans[target]
-            if plan['mode']!=self.mode or self.bad.get(target): continue
-            if (router.link_matches(context,plan,src,self.filtered(src['key'],src['mask']))
-                and any(a['op']==src['op'] and a['props']==src['props'] and self.health[target][k].usable
-                        for k,a in plan['actions'].items())):
+            active=self.effective.get(target)
+            if not active: continue
+            plan=router.preview_for(context,target) or self.plans[target]
+            if router.link_matches(context,plan,src,self.filtered(src['key'],src['mask']),active=active):
                 self.links[origin]=plan
         self.index=C.index(self)
         self.rebuild()
